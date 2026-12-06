@@ -107,27 +107,34 @@
 		const zoomSlider = document.getElementById("zoomSlider");
 		const zoomInput = document.getElementById("zoomInput");
 		let imageOffsets = [];
+		let bookController;
 
 		document.getElementById('fileInput').addEventListener('change', async function(event) {
-			loadingMessage.textContent = `Loading... (0 / 0)`;
+			loadingMessage.textContent = "Loading...";
 		
 			const file = event.target.files[0];
 			if (!file) return; // verify that at least one file exists
 			loadingMessage.style.opacity = "1";
 			
-			const totalPages = await loadBook(file);
+			bookController?.abort();
+			bookController = new AbortController();
+			const { signal } = bookController;
+			imageContainer.replaceChildren();
+			const totalPages = await loadBook(file, signal).catch(error => { if (!signal.aborted) alert(error.message); return 0; });
+			if (signal.aborted) return;
 			if (totalPages == 0) {
+				setPageCounter(0);
 				console.log(`'${file.name}' failed to load. Please check encoding...`);
 				
 				setTimeout(() => {
-					loadingMessage.style.opacity = "0";
+					if (!signal.aborted) loadingMessage.style.opacity = "0";
 				}, 500);
 			} 
 			else {
 				console.log(`'${file.name}' loaded with ${totalPages} pages. Happy reading! =)`);
 
 				setTimeout(() => {
-					loadingMessage.style.opacity = "0";
+					if (!signal.aborted) loadingMessage.style.opacity = "0";
 				}, 500);
 
 				// Set up zooming after images are loaded
@@ -136,52 +143,99 @@
 				// Page counter logic
 				imageContainer.addEventListener('scroll', function() {
 					setPageCounter(totalPages);
-				});
+				}, { signal });
+				window.addEventListener('resize', () => { computeImageOffsets(); setPageCounter(totalPages); }, { signal });
 			}
 		});
 
 
-		async function loadBook(file) {
-			const d = new Uint8Array(await file.arrayBuffer()), len = d.length;
+		async function loadBook(file, signal) {
+			let d = new Uint8Array(await file.slice(-65557).arrayBuffer()); // End record plus maximum ZIP comment
+			if (signal.aborted) return 0;
+			const len = d.length;
 			let e = len - 22;
 			while (e >= 0 && !(d[e]===0x50 && d[e+1]===0x4b && d[e+2]===0x05 && d[e+3]===0x06)) e--;
 			if (e < 0) { alert("Could not load cbz file. It may be 7z encoded. Please use zip encoded cbz files only!"); return 0; }
 			const num = d[e+10] | (d[e+11]<<8);
-			let off = d[e+16] | (d[e+17]<<8) | (d[e+18]<<16) | (d[e+19]<<24), entries = [];
+			const end = new DataView(d.buffer, e);
+			const start = end.getUint32(16, true), size = end.getUint32(12, true);
+			if (start === 0xffffffff || size === 0xffffffff) throw new Error("This reader requires a standard ZIP archive (ZIP64 is unsupported).");
+			if (start + size > file.size) throw new Error("Could not read the ZIP directory.");
+			d = new Uint8Array(await file.slice(start, start + size).arrayBuffer());
+			if (signal.aborted) return 0;
+			let off = 0, entries = [];
 			for (let i = 0; i < num; i++) {
+				if (off + 46 > d.length || d[off] !== 0x50 || d[off+1] !== 0x4b || d[off+2] !== 1 || d[off+3] !== 2) throw new Error("Invalid ZIP directory.");
 				const comp = d[off+10] | (d[off+11]<<8), csize = d[off+20] | (d[off+21]<<8) | (d[off+22]<<16) | (d[off+23]<<24), usize = d[off+24] | (d[off+25]<<8) | (d[off+26]<<16) | (d[off+27]<<24), nlen = d[off+28] | (d[off+29]<<8), elen = d[off+30] | (d[off+31]<<8), clen = d[off+32] | (d[off+33]<<8), loff = d[off+42] | (d[off+43]<<8) | (d[off+44]<<16) | (d[off+45]<<24);
 				let name = '';
 				for (let j = 0; j < nlen; j++) name += String.fromCharCode(d[off+46+j]);
 				off += 46 + nlen + elen + clen;
 				entries.push({ name, comp, csize, usize, loff });
 			}
-			const imageFiles = entries.filter(e => e.name.match(/\.(jpg|jpeg|png|gif)$/i)).sort((a, b) => a.name < b.name ? -1 : 1);
-			imageContainer.innerHTML = '';
+			const imageFiles = entries.filter(e => (e.comp === 0 || e.comp === 8) && e.name.match(/\.(jpg|jpeg|png|gif)$/i)).sort((a, b) => a.name < b.name ? -1 : 1);
 			const totalPages = imageFiles.length;
-			let pagesLoaded = 1;
-			const loadPromises = [];
-			for (const entry of imageFiles) {
-				const fnlen = d[entry.loff+26] | (d[entry.loff+27]<<8), exlen = d[entry.loff+28] | (d[entry.loff+29]<<8), dataOff = entry.loff + 30 + fnlen + exlen;
-				const compressed = d.subarray(dataOff, dataOff + entry.csize);
-				let imgData;
-				if (entry.comp === 0) {
-					imgData = new Blob([compressed]);
-				} else if (entry.comp === 8) {
-					const ds = new DecompressionStream('deflate-raw'), writer = ds.writable.getWriter(), reader = ds.readable.getReader(), chunks = [];
-					const drain = (async () => { while (true) { const {value, done} = await reader.read(); if (done) break; chunks.push(value); } })();
-					await writer.write(compressed); await writer.close();
-					await drain;
-					imgData = new Blob(chunks);
-				} else continue;
-				const imgUrl = URL.createObjectURL(imgData);
-				const img = document.createElement('img');
-				img.src = imgUrl;
-				imageContainer.appendChild(img);
-				loadPromises.push(new Promise(resolve => { img.onload = resolve; img.onerror = resolve; }));
-				loadingMessage.textContent = `Loading... (${pagesLoaded} / ${totalPages})`;
-				pagesLoaded += 1;
+			// A blank image with the same dimensions keeps the existing CSS and zoom math working.
+			const blank = (w, h) => `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"/>`;
+			const estimate = blank(imageContainer.clientWidth || 1, imageContainer.clientHeight || 1);
+			const nearby = new Set();
+			let loading = false;
+
+			function unload(img) {
+				nearby.delete(img);
+				if (img.src.startsWith('blob:')) {
+					URL.revokeObjectURL(img.src);
+					img.src = img.placeholder;
+				}
 			}
-			await Promise.all(loadPromises);
+
+			async function loadNearby() {
+				if (loading) return;
+				loading = true;
+				for (const img of nearby) {
+					if (img.src.startsWith('blob:')) continue;
+					const entry = img.entry;
+					try {
+						const local = entry.loff >>> 0;
+						const header = new DataView(await file.slice(local, local + 30).arrayBuffer());
+						const dataOff = local + 30 + header.getUint16(26, true) + header.getUint16(28, true);
+						let data = file.slice(dataOff, dataOff + (entry.csize >>> 0));
+						if (entry.comp === 8) {
+							const stream = data.stream().pipeThrough(new DecompressionStream('deflate-raw'), { signal });
+							data = await new Response(stream).blob();
+						}
+						if (!nearby.has(img)) continue;
+						img.src = URL.createObjectURL(data);
+						await img.decode();
+						if (!nearby.has(img)) continue;
+						img.placeholder = blank(img.naturalWidth, img.naturalHeight);
+						computeImageOffsets();
+						setPageCounter(totalPages);
+					} catch (error) {
+						if (nearby.has(img)) console.warn(entry.name, error);
+					}
+				}
+				loading = false;
+			}
+
+			const observer = new IntersectionObserver(changes => {
+				if (signal.aborted) return;
+				for (const {target: img, isIntersecting} of changes) {
+					if (isIntersecting) nearby.add(img);
+					else unload(img);
+				}
+				loadNearby();
+			}, { root: imageContainer, rootMargin: '25% 0px' });
+			signal.addEventListener('abort', () => {
+				observer.disconnect();
+				nearby.forEach(unload);
+			}, { once: true });
+			for (const entry of imageFiles) {
+				const img = document.createElement('img');
+				img.entry = entry;
+				img.src = img.placeholder = estimate;
+				imageContainer.appendChild(img);
+				observer.observe(img);
+			}
 			computeImageOffsets();
 			return totalPages;
 		}
@@ -192,7 +246,7 @@
 			imageOffsets = [];
 			let cumulative = 0;
 			images.forEach(img => {
-				cumulative += (img.offsetHeight || 0);
+				cumulative += img.getBoundingClientRect().height;
 				imageOffsets.push(cumulative);
 			});
 		}
@@ -264,7 +318,7 @@
 				const value = parseInt(zoomSlider.value);
 				zoomInput.value = value; // Sync the input box with the slider
 				updateZoom(value, pageCount);
-			});
+			}, { signal: bookController.signal });
 
 			// Input event listener
 			zoomInput.addEventListener("input", function () {
@@ -276,7 +330,7 @@
 					// Reset to last valid zoom level if input is out of bounds
 					zoomInput.value = zoomLevel;
 				}
-			});
+			}, { signal: bookController.signal });
 		}
 	</script>
 </html>
