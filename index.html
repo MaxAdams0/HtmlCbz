@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <html>
-	<head>
-		<base target="_top">
-		<title>Html-only Cbz Reader</title>
-		<style>
-			html, body {
-			overflow-x: hidden;
+<head>
+	<base target="_top">
+	<title>Html-only Cbz Reader</title>
+	<style>
+		html, body {
+			overflow: hidden;
 			margin: 0;
 			padding: 0;
 			height: 100vh;
@@ -22,15 +22,18 @@
 			gap: 10px;
 			position: sticky;
 			background: rgb(11,11,11);
-			height: 35px;
+			height: 30px;
 			padding: 5px 10px;
+			flex-direction: row;
+			flex-shrink: 0;
+			transition: transform 0.5s ease-in-out, margin-bottom 0.5s ease-in-out;
 		}
 
 		#bar input {
 			background: rgb(22,22,22);
 			padding: 5px;
 			border: none;
-			width: 500px;
+			width: 250px;
 		}
 
 		#bar input[type="range"] {
@@ -42,6 +45,10 @@
 			color: white;
 			width: 50px;
 			margin-left: 10px;
+		}
+		
+		#zoomInput {
+			margin-right: auto;
 		}
 
 		#imageContainer {
@@ -56,11 +63,6 @@
 			display: block;
 			margin: auto;
 			padding-bottom: 5px;
-		}
-
-		#pageCounter {
-			margin-left: auto;
-			white-space: nowrap;
 		}
 
 		#messageContainer {
@@ -83,254 +85,315 @@
 			opacity: 0%;
 			transition: opacity 0.5s ease-in-out;
 		}
-		</style>
-	</head>	
-	
-	<body>
-		<div id="messageContainer">
-			<p class="message" id="loadingMessage">Loading... (0 / 0)</p>
-		</div>
-		<div id="imageContainer"></div>
-		<div id="bar">
-			<input type="file" id="fileInput" accept=".cbz">
-			<text>Zoom:</text>
-			<input type="range" id="zoomSlider" min="25" max="250" value="100">
-			<input type="number" id="zoomInput" min="25" max="250" value="100" step="1">
-			<text id="pageCounter">Page 0 / 0</text>
-		</div>
-	</body>
-	
-	<script>
-		const imageContainer = document.getElementById('imageContainer');
-		const loadingMessage = document.getElementById("loadingMessage");
-		const pageCounter = document.getElementById('pageCounter');
-		const zoomSlider = document.getElementById("zoomSlider");
-		const zoomInput = document.getElementById("zoomInput");
-		let imageOffsets = [];
-		let bookController;
-
-		document.getElementById('fileInput').addEventListener('change', async function(event) {
-			loadingMessage.textContent = "Loading...";
 		
-			const file = event.target.files[0];
-			if (!file) return; // verify that at least one file exists
-			loadingMessage.style.opacity = "1";
+		#pageCounter {
+			position: fixed;
+			right: 20px;
+			bottom: 50px;
+			white-space: nowrap;
+			text-shadow: 0 1px 4px #000;
+			pointer-events: none;
+			transition: transform 0.5s ease-in-out;
+		}
+	</style>
+</head>
+
+<body>
+	<div id="messageContainer">
+		<p class="message" id="loadingMessage">Loading... (0 / 0)</p>
+	</div>
+	<div id="imageContainer"></div>
+	<div id="bar">
+		<input type="file" id="fileInput" accept=".cbz">
+		<text style="margin-left: auto;">Zoom:</text>
+		<input type="range" id="zoomSlider" min="25" max="250" value="100">
+		<input type="number" id="zoomInput" min="25" max="250" value="100" step="1">
+		<input type="number" id="goToPageInput" min="1" placeholder="">
+		<button id="goToPageButton" style="width: 100px;">GOTO</button>
+	</div>
+	<text id="pageCounter">Page 0 / 0</text>
+	<button id="hideBarButton" style="position: absolute; left: 0px; bottom: 40px;">Hide Bar</button>
+</body>
+
+<script>
+	const imageContainer = document.getElementById('imageContainer');
+	const loadingMessage = document.getElementById("loadingMessage");
+	const pageCounter = document.getElementById('pageCounter');
+	const zoomSlider = document.getElementById("zoomSlider");
+	const zoomInput = document.getElementById("zoomInput");
+	const goToPageInput = document.getElementById("goToPageInput");
+	const goToPageButton = document.getElementById("goToPageButton");
+	const hideBarButton = document.getElementById("hideBarButton");
+	let imageOffsets = [];
+	let bookController;
+	let isBarHidden = false;
+
+	document.getElementById('fileInput').addEventListener('change', async function(event) {
+		loadingMessage.textContent = "Loading...";
+		
+		const file = event.target.files[0];
+		if (!file) return; // verify that at least one file exists
+		loadingMessage.style.opacity = "1";
+				
+		bookController?.abort();
+		bookController = new AbortController();
+		const { signal } = bookController;
+		imageContainer.replaceChildren();
+		const totalPages = await loadBook(file, signal).catch(error => { if (!signal.aborted) alert(error.message); return 0; });
+		if (signal.aborted) return;
+		if (totalPages == 0) {
+			setPageCounter(0);
+			console.log(`'${file.name}' failed to load. Please check encoding...`);
 			
-			bookController?.abort();
-			bookController = new AbortController();
-			const { signal } = bookController;
-			imageContainer.replaceChildren();
-			const totalPages = await loadBook(file, signal).catch(error => { if (!signal.aborted) alert(error.message); return 0; });
-			if (signal.aborted) return;
-			if (totalPages == 0) {
-				setPageCounter(0);
-				console.log(`'${file.name}' failed to load. Please check encoding...`);
+			setTimeout(() => {
+				if (!signal.aborted) loadingMessage.style.opacity = "0";
+			}, 500);
+		} 
+		else {
+			console.log(`'${file.name}' loaded with ${totalPages} pages. Happy reading! =)`);
+
+			setTimeout(() => {
+				if (!signal.aborted) loadingMessage.style.opacity = "0";
+			}, 500);
+
+			// Set up zooming after images are loaded
+			setupZoom(totalPages);
+			
+			// Page counter logic
+			imageContainer.addEventListener('scroll', function() {
+				setPageCounter(totalPages);
+			}, { signal });
+			window.addEventListener('resize', () => { computeImageOffsets(); setPageCounter(totalPages); }, { signal });
 				
-				setTimeout(() => {
-					if (!signal.aborted) loadingMessage.style.opacity = "0";
-				}, 500);
-			} 
-			else {
-				console.log(`'${file.name}' loaded with ${totalPages} pages. Happy reading! =)`);
-
-				setTimeout(() => {
-					if (!signal.aborted) loadingMessage.style.opacity = "0";
-				}, 500);
-
-				// Set up zooming after images are loaded
-				setupZoom(totalPages);
-				
-				// Page counter logic
-				imageContainer.addEventListener('scroll', function() {
-					setPageCounter(totalPages);
-				}, { signal });
-				window.addEventListener('resize', () => { computeImageOffsets(); setPageCounter(totalPages); }, { signal });
-			}
-		});
-
-
-		async function loadBook(file, signal) {
-			let d = new Uint8Array(await file.slice(-65557).arrayBuffer()); // End record plus maximum ZIP comment
-			if (signal.aborted) return 0;
-			const len = d.length;
-			let e = len - 22;
-			while (e >= 0 && !(d[e]===0x50 && d[e+1]===0x4b && d[e+2]===0x05 && d[e+3]===0x06)) e--;
-			if (e < 0) { alert("Could not load cbz file. It may be 7z encoded. Please use zip encoded cbz files only!"); return 0; }
-			const num = d[e+10] | (d[e+11]<<8);
-			const end = new DataView(d.buffer, e);
-			const start = end.getUint32(16, true), size = end.getUint32(12, true);
-			if (start === 0xffffffff || size === 0xffffffff) throw new Error("This reader requires a standard ZIP archive (ZIP64 is unsupported).");
-			if (start + size > file.size) throw new Error("Could not read the ZIP directory.");
-			d = new Uint8Array(await file.slice(start, start + size).arrayBuffer());
-			if (signal.aborted) return 0;
-			let off = 0, entries = [];
-			for (let i = 0; i < num; i++) {
-				if (off + 46 > d.length || d[off] !== 0x50 || d[off+1] !== 0x4b || d[off+2] !== 1 || d[off+3] !== 2) throw new Error("Invalid ZIP directory.");
-				const comp = d[off+10] | (d[off+11]<<8), csize = d[off+20] | (d[off+21]<<8) | (d[off+22]<<16) | (d[off+23]<<24), usize = d[off+24] | (d[off+25]<<8) | (d[off+26]<<16) | (d[off+27]<<24), nlen = d[off+28] | (d[off+29]<<8), elen = d[off+30] | (d[off+31]<<8), clen = d[off+32] | (d[off+33]<<8), loff = d[off+42] | (d[off+43]<<8) | (d[off+44]<<16) | (d[off+45]<<24);
-				let name = '';
-				for (let j = 0; j < nlen; j++) name += String.fromCharCode(d[off+46+j]);
-				off += 46 + nlen + elen + clen;
-				entries.push({ name, comp, csize, usize, loff });
-			}
-			const imageFiles = entries.filter(e => (e.comp === 0 || e.comp === 8) && e.name.match(/\.(jpg|jpeg|png|gif)$/i)).sort((a, b) => a.name < b.name ? -1 : 1);
-			const totalPages = imageFiles.length;
-			// A blank image with the same dimensions keeps the existing CSS and zoom math working.
-			const blank = (w, h) => `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"/>`;
-			const estimate = blank(imageContainer.clientWidth || 1, imageContainer.clientHeight || 1);
-			const nearby = new Set();
-			let loading = false;
-
-			function unload(img) {
-				nearby.delete(img);
-				if (img.src.startsWith('blob:')) {
-					URL.revokeObjectURL(img.src);
-					img.src = img.placeholder;
-				}
-			}
-
-			async function loadNearby() {
-				if (loading) return;
-				loading = true;
-				for (const img of nearby) {
-					if (img.src.startsWith('blob:')) continue;
-					const entry = img.entry;
-					try {
-						const local = entry.loff >>> 0;
-						const header = new DataView(await file.slice(local, local + 30).arrayBuffer());
-						const dataOff = local + 30 + header.getUint16(26, true) + header.getUint16(28, true);
-						let data = file.slice(dataOff, dataOff + (entry.csize >>> 0));
-						if (entry.comp === 8) {
-							const stream = data.stream().pipeThrough(new DecompressionStream('deflate-raw'), { signal });
-							data = await new Response(stream).blob();
-						}
-						if (!nearby.has(img)) continue;
-						img.src = URL.createObjectURL(data);
-						await img.decode();
-						if (!nearby.has(img)) continue;
-						img.placeholder = blank(img.naturalWidth, img.naturalHeight);
-						computeImageOffsets();
-						setPageCounter(totalPages);
-					} catch (error) {
-						if (nearby.has(img)) console.warn(entry.name, error);
-					}
-				}
-				loading = false;
-			}
-
-			const observer = new IntersectionObserver(changes => {
-				if (signal.aborted) return;
-				for (const {target: img, isIntersecting} of changes) {
-					if (isIntersecting) nearby.add(img);
-					else unload(img);
-				}
-				loadNearby();
-			}, { root: imageContainer, rootMargin: '25% 0px' });
-			signal.addEventListener('abort', () => {
-				observer.disconnect();
-				nearby.forEach(unload);
-			}, { once: true });
-			for (const entry of imageFiles) {
-				const img = document.createElement('img');
-				img.entry = entry;
-				img.src = img.placeholder = estimate;
-				imageContainer.appendChild(img);
-				observer.observe(img);
-			}
-			computeImageOffsets();
-			return totalPages;
-		}
-
-
-		function computeImageOffsets() {
-			const images = document.querySelectorAll("#imageContainer img");
-			imageOffsets = [];
-			let cumulative = 0;
-			images.forEach(img => {
-				cumulative += img.getBoundingClientRect().height;
-				imageOffsets.push(cumulative);
-			});
-		}
-
-		function setPageCounter(pageCount) {
-			const scrollPosition = imageContainer.scrollTop;
-			if (imageContainer.scrollTop + imageContainer.clientHeight >= imageContainer.scrollHeight - 1) {
-				pageCounter.textContent = `Page ${pageCount} / ${pageCount}`;
-				return;
-			}
-			let currentPage = 1;
-			for (let i = 0; i < imageOffsets.length; i++) {
-				if (scrollPosition < imageOffsets[i]) {
-					currentPage = i + 1;
-					break;
-				}
-			}
-			if (imageOffsets.length > 0 && scrollPosition >= imageOffsets[imageOffsets.length - 1]) {
-				currentPage = pageCount;
-			}
-			pageCounter.textContent = `Page ${currentPage} / ${pageCount}`;
-		}
-
-
-		// Function to update zoom
-		function updateZoom(value, pageCount) {
-			// Find which page is currently at the top of the viewport
-			const scrollTop = imageContainer.scrollTop;
-			let targetPage = 0;
-			for (let i = 0; i < imageOffsets.length; i++) {
-				if (scrollTop < imageOffsets[i]) {
-					targetPage = i;
-					break;
-				}
-			}
-			if (imageOffsets.length > 0 && scrollTop >= imageOffsets[imageOffsets.length - 1]) {
-				targetPage = imageOffsets.length - 1;
-			}
-
-			// How far into that page we've scrolled
-			const pageStart = targetPage > 0 ? imageOffsets[targetPage - 1] : 0;
-			const offsetInPage = scrollTop - pageStart;
-
-			const images = document.querySelectorAll("#imageContainer img");
-			images.forEach(img => {
-				img.style.maxHeight = `${value}vh`;
-			});
-			computeImageOffsets();
-
-			// Restore scroll to keep the same page in view
-			const newPageStart = targetPage > 0 ? imageOffsets[targetPage - 1] : 0;
-			const imageHeight = imageOffsets[targetPage] - (targetPage > 0 ? imageOffsets[targetPage - 1] : 0);
-			const fraction = imageHeight > 0 ? Math.min(offsetInPage, imageHeight) : 0;
-			imageContainer.scrollTop = Math.min(newPageStart + fraction, imageContainer.scrollHeight - imageContainer.clientHeight);
-
-			setPageCounter(pageCount);
-		}
-
-
-		function setupZoom(pageCount) {
-			const images = document.querySelectorAll("#imageContainer img");
-			let zoomLevel = zoomSlider.value || 100; // Default zoom level at 100%
-
-			// Initialize with the default zoom level
-			updateZoom(zoomLevel, pageCount);
-
-			// Slider event listener
-			zoomSlider.addEventListener("input", function () {
-				const value = parseInt(zoomSlider.value);
-				zoomInput.value = value; // Sync the input box with the slider
-				updateZoom(value, pageCount);
-			}, { signal: bookController.signal });
-
-			// Input event listener
-			zoomInput.addEventListener("input", function () {
-				const value = parseInt(zoomInput.value);
-				if (value >= 25 && value <= 250) {
-					zoomSlider.value = value; // Sync the slider with the input box
-					updateZoom(value, pageCount);
+			// Go to page button logic
+			goToPageButton.addEventListener('click', () => {
+				const pageNumber = parseInt(goToPageInput.value);
+				if (pageNumber < 1) {
+					goToPage(totalPages, 1);
+				} else if (pageNumber > totalPages) {
+					goToPage(totalPages, totalPages);
 				} else {
-					// Reset to last valid zoom level if input is out of bounds
-					zoomInput.value = zoomLevel;
+					goToPage(totalPages, pageNumber);
 				}
-			}, { signal: bookController.signal });
+			}, { signal });
 		}
+	});
+
+
+	async function loadBook(file, signal) {
+		let d = new Uint8Array(await file.slice(-65557).arrayBuffer()); // End record plus maximum ZIP comment
+		if (signal.aborted) return 0;
+		const len = d.length;
+		let e = len - 22;
+		while (e >= 0 && !(d[e]===0x50 && d[e+1]===0x4b && d[e+2]===0x05 && d[e+3]===0x06)) e--;
+		if (e < 0) { alert("Could not load cbz file. It may be 7z encoded. Please use zip encoded cbz files only!"); return 0; }
+		const num = d[e+10] | (d[e+11]<<8);
+		const end = new DataView(d.buffer, e);
+		const start = end.getUint32(16, true), size = end.getUint32(12, true);
+		if (start === 0xffffffff || size === 0xffffffff) throw new Error("This reader requires a standard ZIP archive (ZIP64 is unsupported).");
+		if (start + size > file.size) throw new Error("Could not read the ZIP directory.");
+		d = new Uint8Array(await file.slice(start, start + size).arrayBuffer());
+		if (signal.aborted) return 0;
+		let off = 0, entries = [];
+		for (let i = 0; i < num; i++) {
+			if (off + 46 > d.length || d[off] !== 0x50 || d[off+1] !== 0x4b || d[off+2] !== 1 || d[off+3] !== 2) throw new Error("Invalid ZIP directory.");
+			const comp = d[off+10] | (d[off+11]<<8), csize = d[off+20] | (d[off+21]<<8) | (d[off+22]<<16) | (d[off+23]<<24), usize = d[off+24] | (d[off+25]<<8) | (d[off+26]<<16) | (d[off+27]<<24), nlen = d[off+28] | (d[off+29]<<8), elen = d[off+30] | (d[off+31]<<8), clen = d[off+32] | (d[off+33]<<8), loff = d[off+42] | (d[off+43]<<8) | (d[off+44]<<16) | (d[off+45]<<24);
+			let name = '';
+			for (let j = 0; j < nlen; j++) name += String.fromCharCode(d[off+46+j]);
+			off += 46 + nlen + elen + clen;
+			entries.push({ name, comp, csize, usize, loff });
+		}
+		const imageFiles = entries.filter(e => (e.comp === 0 || e.comp === 8) && e.name.match(/\.(jpg|jpeg|png|gif)$/i)).sort((a, b) => a.name < b.name ? -1 : 1);
+		const totalPages = imageFiles.length;
+		// A blank image with the same dimensions keeps the existing CSS and zoom math working.
+		const blank = (w, h) => `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"/>`;
+		const estimate = blank(imageContainer.clientWidth || 1, imageContainer.clientHeight || 1);
+		const nearby = new Set();
+		let loading = false;
+
+		function unload(img) {
+			nearby.delete(img);
+			if (img.src.startsWith('blob:')) {
+				URL.revokeObjectURL(img.src);
+				img.src = img.placeholder;
+			}
+		}
+
+		async function loadNearby() {
+			if (loading) return;
+			loading = true;
+			for (const img of nearby) {
+				if (img.src.startsWith('blob:')) continue;
+				const entry = img.entry;
+				try {
+					const local = entry.loff >>> 0;
+					const header = new DataView(await file.slice(local, local + 30).arrayBuffer());
+					const dataOff = local + 30 + header.getUint16(26, true) + header.getUint16(28, true);
+					let data = file.slice(dataOff, dataOff + (entry.csize >>> 0));
+					if (entry.comp === 8) {
+						const stream = data.stream().pipeThrough(new DecompressionStream('deflate-raw'), { signal });
+						data = await new Response(stream).blob();
+					}
+					if (!nearby.has(img)) continue;
+					img.src = URL.createObjectURL(data);
+					await img.decode();
+					if (!nearby.has(img)) continue;
+					img.placeholder = blank(img.naturalWidth, img.naturalHeight);
+					computeImageOffsets();
+					setPageCounter(totalPages);
+				} catch (error) {
+					if (nearby.has(img)) console.warn(entry.name, error);
+				}
+			}
+			loading = false;
+		}
+
+		const observer = new IntersectionObserver(changes => {
+			if (signal.aborted) return;
+			for (const {target: img, isIntersecting} of changes) {
+				if (isIntersecting) nearby.add(img);
+				else unload(img);
+			}
+			loadNearby();
+		}, { root: imageContainer, rootMargin: '25% 0px' });
+		signal.addEventListener('abort', () => {
+			observer.disconnect();
+			nearby.forEach(unload);
+		}, { once: true });
+		for (const entry of imageFiles) {
+			const img = document.createElement('img');
+			img.entry = entry;
+			img.src = img.placeholder = estimate;
+			imageContainer.appendChild(img);
+			observer.observe(img);
+		}
+		computeImageOffsets();
+		return totalPages;
+	}
+
+	function computeImageOffsets() {
+		const images = document.querySelectorAll("#imageContainer img");
+		imageOffsets = [];
+		let cumulative = 0;
+		images.forEach(img => {
+			cumulative += img.getBoundingClientRect().height;
+			imageOffsets.push(cumulative);
+		});
+	}
+
+	function setPageCounter(pageCount) {
+		const scrollPosition = imageContainer.scrollTop;
+		if (imageContainer.scrollTop + imageContainer.clientHeight >= imageContainer.scrollHeight - 1) {
+			pageCounter.textContent = `Page ${pageCount} / ${pageCount}`;
+			return;
+		}
+		let currentPage = 1;
+		for (let i = 0; i < imageOffsets.length; i++) {
+			if (scrollPosition < imageOffsets[i]) {
+				currentPage = i + 1;
+				break;
+			}
+		}
+		if (imageOffsets.length > 0 && scrollPosition >= imageOffsets[imageOffsets.length - 1]) {
+			currentPage = pageCount;
+		}
+		pageCounter.textContent = `Page ${currentPage} / ${pageCount}`;
+	}
+
+
+	// Function to update zoom
+	function updateZoom(value, pageCount) {
+		// Find which page is currently at the top of the viewport
+		const scrollTop = imageContainer.scrollTop;
+		let targetPage = 0;
+		for (let i = 0; i < imageOffsets.length; i++) {
+			if (scrollTop < imageOffsets[i]) {
+				targetPage = i;
+				break;
+			}
+		}
+		if (imageOffsets.length > 0 && scrollTop >= imageOffsets[imageOffsets.length - 1]) {
+			targetPage = imageOffsets.length - 1;
+		}
+
+		// How far into that page we've scrolled
+		const pageStart = targetPage > 0 ? imageOffsets[targetPage - 1] : 0;
+		const offsetInPage = scrollTop - pageStart;
+
+		const images = document.querySelectorAll("#imageContainer img");
+		images.forEach(img => {
+			img.style.maxHeight = `${value}vh`;
+		});
+		computeImageOffsets();
+
+		// Restore scroll to keep the same page in view
+		const newPageStart = targetPage > 0 ? imageOffsets[targetPage - 1] : 0;
+		const imageHeight = imageOffsets[targetPage] - (targetPage > 0 ? imageOffsets[targetPage - 1] : 0);
+		const fraction = imageHeight > 0 ? Math.min(offsetInPage, imageHeight) : 0;
+		imageContainer.scrollTop = Math.min(newPageStart + fraction, imageContainer.scrollHeight - imageContainer.clientHeight);
+
+		setPageCounter(pageCount);
+	}
+
+
+	function setupZoom(pageCount) {
+		const images = document.querySelectorAll("#imageContainer img");
+		let zoomLevel = zoomSlider.value || 100; // Default zoom level at 100%
+
+		// Initialize with the default zoom level
+		updateZoom(zoomLevel, pageCount);
+
+		// Slider event listener
+		zoomSlider.addEventListener("input", function () {
+			const value = parseInt(zoomSlider.value);
+			zoomInput.value = value; // Sync the input box with the slider
+			updateZoom(value, pageCount);
+		}, { signal: bookController.signal });
+
+		// Input event listener
+		zoomInput.addEventListener("input", function () {
+			const value = parseInt(zoomInput.value);
+			if (value >= 25 && value <= 250) {
+				zoomSlider.value = value; // Sync the slider with the input box
+				updateZoom(value, pageCount);
+			} else {
+				// Reset to last valid zoom level if input is out of bounds
+				zoomInput.value = zoomLevel;
+			}
+		}, { signal: bookController.signal });
+	}
+	
+	
+	function goToPage(totalPages, pageNumber) {
+		const targetPageOffset = imageOffsets[pageNumber - 1];
+		imageContainer.scrollTo({
+			top: targetPageOffset,
+			behavior: 'smooth'
+		});
+		setPageCounter(totalPages);
+	}
+
+	function hideBar() {
+		if (!isBarHidden) {
+			// Slide out the bar and hide it
+			bar.style.marginBottom = '-40px';
+			hideBarButton.style.transition = 'transform 0.5s ease-in-out';
+			hideBarButton.style.transform = 'translateY(40px)';
+			pageCounter.style.transition = 'transform 0.5s ease-in-out';
+			pageCounter.style.transform = 'translateY(40px)';
+			isBarHidden = true;
+		} else {
+			// Slide in the bar and show it
+			bar.style.transform = 'translateY(0)';
+			bar.style.marginBottom = '0';
+			hideBarButton.style.transition = 'transform 0.5s ease-in-out';
+			hideBarButton.style.transform = 'translateY(0)';
+			pageCounter.style.transition = 'transform 0.5s ease-in-out';
+			pageCounter.style.transform = 'translateY(0)';
+			isBarHidden = false;
+		}
+	}
+
+	hideBarButton.addEventListener('click', hideBar);
 	</script>
 </html>
