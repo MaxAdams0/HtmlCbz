@@ -1,32 +1,24 @@
 # HtmlCbz
 A html/js in-browser .cbz comic/manga file viewer<br>
-Mainly intended for use in school/work where apps and other websites are probably blocked, but use it however you'd like!
+I originally created it for to use on a chromebook, dodgeing school blacklists, but now I use it for fun.<br>
+If you encounter an error or bug, please report it!
 
-## How to use
-- Go to [https://maxadams0.github.io/HtmlCbz](https://maxadams0.github.io/HtmlCbz)
+## Options For Viewing
 - Go to [https://htmlcbz.pages.dev/](https://htmlcbz.pages.dev/)
+- Go to [https://maxadams0.github.io/HtmlCbz](https://maxadams0.github.io/HtmlCbz)
 - Run it through browser ( just open index.html )
 - By using the Google Docs feature 'Apps Script' ( follow instructions below )
 
 ## How to create Google Docs deployment using Apps Script
-### 7 steps but they're not hard, promise
-
-> 1. Create a new doc
-> 2. Go to `Extensions -> Apps Script` (it will open a new tab)
-> 3. Under the `Files` section, there should be a `Code.gs` file
-> 4. Make another file named `Index.html` (make sure the first letter is capitalized)
-> 5. In Github copy/paste the contents of `Code.gs` and `Index.html` into the files you made in Apps Script
-> 6. Go back to the Google Doc and refresh
-> 7. If a new menu tab should appear called `Cbz Reader`, you're good to go! Have fun avoiding classwork!
-
-## Features
-- Load any .Cbz file
-- Page counter
+1. Create a new doc
+2. Go to `Extensions -> Apps Script` (it will open a new tab)
+3. Under the `Files` section, there should be a `Code.gs` file
+4. Make another file named `Index.html` (case sensitive)
+5. In Github copy/paste the contents of `Code.gs` and `Index.html` into the files you made in Apps Script
+6. Go back to the Google Doc and refresh
+7. A new menu tab should appear called `Cbz Reader`, which means you're good to go. Happy reading!
 
 ## Planned Features
-- ~~Automatic GAS updater (so I don't have to manually copy over changes, has no user benefit besides reliability)~~ Single html file, just cpy+paste!
-- Fix zoom changing page #
-- Better UI
+- ZIP64 support
 - Custom css styles
-- Preference menu?
-- ~~More ways to access (for school lol)~~ Google docs & alt. website available
+- Preference menu / different viewing options (L/R, scroll, 1 page at a time...)
